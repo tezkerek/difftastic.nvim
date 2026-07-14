@@ -26,6 +26,9 @@ local function setup_diff_keymaps(buf, state)
     if keys.goto_file then
         vim.keymap.set("n", keys.goto_file, difft.goto_file, { buffer = buf })
     end
+    if keys.refresh_diff then
+        vim.keymap.set("n", keys.refresh_diff, difft.refresh_diff, { buffer = buf })
+    end
     if keys.focus_tree then
         vim.keymap.set("n", keys.focus_tree, function()
             if state.tree_win and vim.api.nvim_win_is_valid(state.tree_win) then

@@ -30,6 +30,7 @@ M.config = {
         select = "<CR>",
         goto_file = "gf",
         toggle_diff_file = "<C-7>",
+        refresh_diff = "R",
     },
     tree = {
         width = 40,
@@ -60,6 +61,7 @@ M.state = {
     right_buf = nil,
     original_tabpage = nil,
     diff_tabpage = nil,
+    revset = nil,
 }
 
 local function git_range_label(revset)
@@ -166,6 +168,7 @@ function M.open(revset)
     M.state.files = result.files
     M.state.current_file_idx = 1
     M.state.range_kind, M.state.range_label = range_context(revset, M.config.vcs)
+    M.state.revset = revset
 
     -- Store original tabpage and create new one for diff view
     M.state.original_tabpage = vim.api.nvim_get_current_tabpage()
@@ -201,6 +204,7 @@ function M.close()
         right_buf = nil,
         original_tabpage = nil,
         diff_tabpage = nil,
+        revset = nil,
     }
 
     -- Switch to original tabpage if valid
@@ -397,6 +401,34 @@ function M.toggle_diff_file()
                 return
             end
         end
+    end
+end
+
+--- Refresh the diff view, re-running the VCS diff and restoring cursor position.
+function M.refresh_diff()
+    local state = M.state
+    if not state.diff_tabpage or not vim.api.nvim_tabpage_is_valid(state.diff_tabpage) then
+        return
+    end
+    if #state.files == 0 then
+        return
+    end
+    if not state.right_win or not vim.api.nvim_win_is_valid(state.right_win) then
+        return
+    end
+    if state.revset == nil then
+        -- revset wasn't stored (shouldn't happen, but guard anyway)
+        return
+    end
+
+    local filepath, file_line, col = goto.save_cursor_state(state)
+    local revset = state.revset
+
+    M.close()
+    M.open(revset)
+
+    if filepath and file_line then
+        goto.restore_cursor_state(M.state, filepath, file_line, col)
     end
 end
 

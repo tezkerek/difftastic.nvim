@@ -6,6 +6,8 @@ local diff = require("difftastic-nvim.diff")
 local tree = require("difftastic-nvim.tree")
 local highlight = require("difftastic-nvim.highlight")
 local keymaps = require("difftastic-nvim.keymaps")
+local files = require("difftastic-nvim.files")
+local goto = require("difftastic-nvim.goto")
 
 --- Default configuration
 M.config = {
@@ -27,6 +29,7 @@ M.config = {
         focus_diff = "<Tab>",
         select = "<CR>",
         goto_file = "gf",
+        toggle_diff_file = "<C-7>",
     },
     tree = {
         width = 40,
@@ -133,6 +136,11 @@ function M.setup(opts)
 
     highlight.setup(opts.highlights)
     binary.ensure_exists(M.config.download)
+
+    local toggle_key = M.config.keymaps.toggle_diff_file
+    if toggle_key then
+        vim.keymap.set("n", toggle_key, M.toggle_diff_file, { desc = "Toggle between diff view and file tab" })
+    end
 end
 
 --- Open diff view for a revision/commit range.
@@ -313,71 +321,83 @@ end
 --- Opens in a previous tabpage if one exists, otherwise creates a new tab.
 --- Only works from the right pane (new/working version of the file).
 function M.goto_file()
-    local state = M.state
-    local current_win = vim.api.nvim_get_current_win()
-
-    -- Only works from right pane (new version), not tree or left pane
-    if current_win ~= state.right_win or current_win == state.tree_win then
+    local filepath, target_line, col = goto.get_goto_file_target(M.state)
+    if not filepath or not target_line or not col then
         return
     end
 
-    local file = state.files[state.current_file_idx]
-    if not file then
-        return
-    end
-
-    -- Deleted files have no right-side content to navigate to
-    if file.status == "deleted" then
-        return
-    end
-
-    -- Get current cursor position (row is 1-indexed, col is 0-indexed)
-    local cursor = vim.api.nvim_win_get_cursor(current_win)
-    local row, col = cursor[1], cursor[2]
-    local aligned = file.aligned_lines and file.aligned_lines[row]
-
-    -- Find the target line number (right side = new version)
-    local target_line
-    if aligned and aligned[2] then
-        -- Direct mapping exists
-        target_line = aligned[2] + 1 -- 0-indexed to 1-indexed
-    else
-        -- Filler line - find nearest non-filler line
-        -- Search upward first, then downward
-        for offset = 1, #file.aligned_lines do
-            -- Check above
-            if row - offset >= 1 then
-                local above = file.aligned_lines[row - offset]
-                if above and above[2] then
-                    target_line = above[2] + 1
-                    break
-                end
-            end
-            -- Check below
-            if row + offset <= #file.aligned_lines then
-                local below = file.aligned_lines[row + offset]
-                if below and below[2] then
-                    target_line = below[2] + 1
-                    break
-                end
-            end
-        end
-    end
-
-    -- Fallback to line 1 if no mapping found
-    target_line = target_line or 1
-
-    local filepath = file.path
-
-    -- Close diff view (switches to original tab, closes diff tab)
     M.close()
 
-    -- Open file and jump to line and column
     vim.cmd("edit " .. vim.fn.fnameescape(filepath))
-    -- Clamp column to line length to avoid errors on shorter lines
     local line_content = vim.api.nvim_buf_get_lines(0, target_line - 1, target_line, false)[1] or ""
     local target_col = math.min(col, math.max(0, #line_content - 1))
     vim.api.nvim_win_set_cursor(0, { target_line, target_col })
+end
+
+--- Toggle between the diff view tab and the on-disk file tab.
+function M.toggle_diff_file()
+    local state = M.state
+    if not state.diff_tabpage or not vim.api.nvim_tabpage_is_valid(state.diff_tabpage) then
+        return
+    end
+    if not state.right_win or not vim.api.nvim_win_is_valid(state.right_win) then
+        return
+    end
+
+    local cur_tab = vim.api.nvim_get_current_tabpage()
+
+    if cur_tab == state.diff_tabpage then
+        -- Switch to file tab
+        local file = state.files[state.current_file_idx]
+        if not file or file.status == "deleted" then
+            return
+        end
+
+        local target_line, col = 1, 0
+        if vim.api.nvim_get_current_win() == state.right_win then
+            local _, t, c = goto.get_goto_file_target(state)
+            if t then
+                target_line, col = t, c or 0
+            end
+        end
+
+        local tab = files.find_tab_with_file(state.diff_tabpage, file.path)
+        if tab then
+            vim.api.nvim_set_current_tabpage(tab)
+        else
+            vim.cmd("tabedit " .. vim.fn.fnameescape(file.path))
+        end
+
+        local content = vim.api.nvim_buf_get_lines(0, target_line - 1, target_line, false)[1] or ""
+        vim.api.nvim_win_set_cursor(0, { target_line, math.min(col, math.max(0, #content - 1)) })
+    else
+        -- Switch to diff tab: check if current buffer's file is in the diff
+        local cur_buf = vim.api.nvim_get_current_buf()
+        for idx, file in ipairs(state.files) do
+            if file.status ~= "deleted" and files.filepath_matches_buf(file.path, cur_buf) then
+                local cursor = vim.api.nvim_win_get_cursor(vim.api.nvim_get_current_win())
+
+                vim.api.nvim_set_current_tabpage(state.diff_tabpage)
+
+                -- Show the correct file if not already shown
+                if idx ~= state.current_file_idx then
+                    state.current_file_idx = idx
+                    diff.render(state, state.files[idx])
+                    tree.highlight_current(state)
+                end
+
+                -- Position cursor in the right pane at the corresponding display row
+                if vim.api.nvim_win_is_valid(state.right_win) then
+                    local diff_row = goto.find_diff_row_for_file(file, cursor[1])
+                    if diff_row then
+                        vim.api.nvim_set_current_win(state.right_win)
+                        vim.api.nvim_win_set_cursor(state.right_win, { diff_row, cursor[2] })
+                    end
+                end
+                return
+            end
+        end
+    end
 end
 
 --- Update binary to latest release.
